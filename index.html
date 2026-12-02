@@ -1742,8 +1742,22 @@ const ServerMic = {
 const normT = s => lower(s).replace(/[^a-zçğıöşüâîû\s]/g," ").replace(/\s+/g," ").trim();
 const squash = s => s.replace(/(.)\1+/g,"$1");
 function lev(a,b){ const m=a.length,n=b.length; const d=Array.from({length:m+1},(_,i)=>{const r=new Array(n+1).fill(0); r[0]=i; return r;}); for(let j=1;j<=n;j++) d[0][j]=j; for(let i=1;i<=m;i++) for(let j=1;j<=n;j++) d[i][j]=Math.min(d[i-1][j]+1,d[i][j-1]+1,d[i-1][j-1]+(a[i-1]===b[j-1]?0:1)); return d[m][n]; }
-function sylOK(tok,t){ let x=tok; if(x.startsWith("h")&&!t.startsWith("h")) x=x.slice(1); if(x.endsWith("h")&&!t.endsWith("h")) x=x.slice(0,-1); x=squash(x); const tt=squash(t); return x===tt || (x.startsWith(tt) && x.length<=tt.length+2); }
-function wordOK(tok,t){ if(tok===t) return true; if(t.length<=3) return sylOK(tok,t); const tol=t.length>=6?2:1; return tok[0]===t[0] && Math.abs(tok.length-t.length)<=tol && lev(tok,t)<=tol; }
+const vowelsOf = s => [...s].filter(isV).join("");
+function sylOK(tok,t){
+  let x=tok; if(x.startsWith("h")&&!t.startsWith("h")) x=x.slice(1); if(x.endsWith("h")&&!t.endsWith("h")) x=x.slice(0,-1); x=squash(x); const tt=squash(t);
+  if(x===tt || (x.startsWith(tt) && x.length<=tt.length+2)) return true;
+  // "ak", "ur", "ap": the recogniser often drops the last consonant of a vowel-first syllable; the vowel itself must match
+  return tt.length===2 && isV(tt[0]) && !isV(tt[1]) && x===tt[0];
+}
+function wordOK(tok,t){
+  if(tok===t) return true;
+  if(t.length<=3) return sylOK(tok,t);
+  // vowels carry the reading (nane ≠ nine, lale ≠ lala); a clipped ending is fine (tane → "tan")
+  const vt=vowelsOf(t), vk=vowelsOf(tok);
+  if(!(vk===vt || (vk && vt.startsWith(vk) && tok.length>=t.length-2))) return false;
+  const tol = t.length>=6 ? 2 : (tok.slice(0,2)===t.slice(0,2) ? 2 : 1);
+  return tok[0]===t[0] && Math.abs(tok.length-t.length)<=tol && lev(tok,t)<=tol;
+}
 function sentWordOK(tok,t){ if(t.length<=3) return squash(tok)===squash(t); return wordOK(tok,t); }
 function judge(alts, target, mode){
   const cands=[...new Set(alts.map(normT).filter(Boolean))];
@@ -1794,7 +1808,7 @@ function startListening2(){
   const h=$("#heard"); if(h) h.textContent="";
   const spans = R.mode==="sent" ? $$("#sn .w") : [];
   const isl=G.isl;
-  const keyterms = R.mode==="sent" ? step.s.split(" ").map(clean) : (R.mode==="syl" ? isl.syllables : [...isl.words, ...isl.writing]);
+  const keyterms = R.mode==="sent" ? step.s.split(" ").map(clean) : (R.mode==="syl" ? isl.syllables : [R.target]);
   const ctrl = Mic.start({
     keyterms,
     continuous: R.mode==="sent",
@@ -1804,7 +1818,7 @@ function startListening2(){
       const r=judge(alts,R.target,R.mode);
       if(R.mode==="sent"){
         r.hit.forEach(i=>R.hit.add(i)); spans.forEach((sp,i)=>sp.classList.toggle("ok",R.hit.has(i)));
-        const need=r.tw.length-(r.tw.length>=4?1:0);
+        const need=r.tw.length>=3 ? r.tw.length-1 : r.tw.length;
         if(R.hit.size>=need && !passed){ passed=true; Mic.stop(); }
       } else if(r.ok && !passed){ passed=true; Mic.stop(); }
     },
@@ -1817,11 +1831,12 @@ function startListening2(){
       const heardSomething = reason==="done";
       if(!heardSomething){
         R.noHear++; Sfx.soft(); Mascot.mood("think");
-        if(R.noHear>=2) unlockFallback();
+        if(R.noHear>=2 || (R.mode==="syl" && R.noHear+R.miss>=2)) unlockFallback();
         tell(`Seni duyamadım. <b>Yüksek sesle</b> söyle!`,"Seni duyamadım. Mikrofona bas ve biraz daha yüksek sesle söyle!");
         return;
       }
       R.miss++; Sfx.soft(); Mascot.mood("think");
+      if(R.mode==="syl" && R.noHear+R.miss>=2) unlockFallback();
       if(R.miss===1){ tell(`Tam olmadı. <b>Bir daha</b> deneyelim!`,"Tam olmadı. Birlikte bir daha deneyelim!"); }
       else if(R.miss===2){
         G.busy=true;
