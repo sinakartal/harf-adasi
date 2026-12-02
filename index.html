@@ -1287,11 +1287,17 @@ const Voice = {
   ct:null,
   initClaude(){ try{ if(inFrame && window.claude && typeof window.claude.use==="function") window.claude.use("tts").then(t=>{ if(t) this.ct=t; }).catch(()=>{}); }catch(_){} },
   useClaude(){ return !!this.ct && !this.v; },
-  stop(){ this.token++; if(this.ok) speechSynthesis.cancel(); if(this.ct){ try{ this.ct.stop(); }catch(_){} } Mascot.talk(false); },
+  stop(){ this.token++; Pack.stop(); if(this.ok) speechSynthesis.cancel(); if(this.ct){ try{ this.ct.stop(); }catch(_){} } Mascot.talk(false); },
   say(text,{rate}={}){
     const my=++this.token;
     return new Promise(res=>{
       const est = 500 + text.length*85/(rate||S.rate);
+      if(S.voice && Pack.has(text)){
+        Mascot.talk(true);
+        const fin=()=>{ if(my===this.token) Mascot.talk(false); res(); };
+        if(this.ok) speechSynthesis.cancel();
+        Pack.play(text).then(fin,()=>{ if(Pack.map) delete Pack.map[String(text).trim()]; if(my===this.token) this.say(text,{rate}).then(res); else res(); }); return;
+      }
       if(S.voice && this.useClaude()){
         Mascot.talk(true);
         const fin=()=>{ if(my===this.token) Mascot.talk(false); res(); };
@@ -1307,6 +1313,60 @@ const Voice = {
     });
   }
 };
+
+/* ====================== Sinan'ın sesi: önceden üretilmiş kayıtlar (ses/index.json) ====================== */
+const Pack = {
+  map:null, cache:new Map(), src:null,
+  async load(){
+    if(location.protocol==="file:"||inFrame) return;
+    try{ const r=await fetch("ses/index.json",{cache:"no-cache"}); if(r.ok){ const j=await r.json(); if(j&&typeof j==="object") this.map=j; } }catch(_){}
+  },
+  has(text){ return !!(this.map && this.map[String(text).trim()]); },
+  async buffer(text){
+    const f=this.map[String(text).trim()];
+    if(this.cache.has(f)) return this.cache.get(f);
+    const ctx=Sfx.c(); if(!ctx) throw new Error("no ctx");
+    const p=fetch("ses/"+f).then(r=>{ if(!r.ok) throw new Error("ses yok"); return r.arrayBuffer(); }).then(b=>new Promise((res,rej)=>ctx.decodeAudioData(b,res,rej)));
+    this.cache.set(f,p); p.catch(()=>this.cache.delete(f));
+    return p;
+  },
+  stop(){ if(this.src){ try{ this.src.onended=null; this.src.stop(); }catch(_){} this.src=null; } },
+  async play(text){
+    const buf=await this.buffer(text); const ctx=Sfx.c();
+    this.stop();
+    return new Promise(res=>{ const s=ctx.createBufferSource(); s.buffer=buf; const g=ctx.createGain(); g.gain.value=1; s.connect(g); g.connect(ctx.destination); s.onended=()=>{ if(this.src===s) this.src=null; res(); }; this.src=s; s.start(); });
+  }
+};
+/* Oyunun söylediği bütün sabit cümleler (ses paketi bunlardan üretilir). rate: yavaş okunacaklar için. */
+function voiceLines(){
+  const L=new Map(); const add=(t,rate=0)=>{ t=String(t).trim(); if(t&&!L.has(t)) L.set(t,rate); };
+  [ "Merhaba! Ben Tosbi. Haydi adalara gidelim. Bir ada seç!","Bir ada seç!","Bir oyun seç!","Başka bir oyun seç!","Merhaba!",
+    "Bu ada henüz kapalı. Öğretmenin söyleyince açılacak!","Merhaba! Ben Tosbi. Harf Adası'na hoş geldin!","Bu düğme büyükler için. Basılı tutmak gerekiyor.",
+    "Burada mikrofonu açamadım. Sesli oku, sonra yeşil düğmeye bas.","Bir daha mikrofona bas ve söyle!","Seni duyamadım. Mikrofona bas ve biraz daha yüksek sesle söyle!",
+    "Tam olmadı. Birlikte bir daha deneyelim!","Dinle bakalım.","Şimdi sen söyle!","Çok güzel deniyorsun! Bir daha dene, istersen yeşil düğmeye bas.",
+    "Oldu! Doğru okudun!","Oldu! Cümleyi doğru okudun!","Şimdi dinle ve doğru heceye dokun!","Kelimeyi oku. Hangi resim? Dokun!","Şimdi birlikte okuyalım!",
+    "Cümlede hangisi var? Resme dokun!","Birini çıkardım. Şimdi tekrar dene!","Süpersin! Daha zor bulmacaları dener misin?",
+    "Parmağınla noktaların üstünden yaz. Bitince yeşil düğmeye bas.","Şimdi bu kelimeyi yaz.","Karalamadan, noktaların üstünden yazalım. Bir daha deneyelim!",
+    "Çok güzel yazdın!","Şimdi bu kelimeyi defterine de yaz. Bitince ok düğmesine bas.","Biraz daha yazalım. Bütün noktaların üstünden geç!",
+    "Harika! Bu adadaki bütün oyunları bitirdin. Yeni bir çıkartma kazandın!","Bir yıldız kazandın! Haydi hep birlikte söyleyelim: Ben yapabiliyorum!",
+    "Bir adadaki bütün oyunları bitir, çıkartma kazan!","Çok güzel çalıştın! Biraz mola verelim mi? Su iç, biraz hareket et!"
+  ].forEach(t=>add(t));
+  PRAISE.forEach(t=>add(t)); RETRY.forEach(t=>add(t));
+  for(const mode of ["syl","word","sent"]){ const n=NOUN[mode]; const N=n[0].toLocaleUpperCase("tr")+n.slice(1); const after=mode==="word"?"Resmi görmek için yeşil düğmeye bas.":"Sonra yeşil düğmeye bas.";
+    add(`Kırmızı mikrofona bas. Sonra ${n} yüksek sesle oku. Ben dinleyeceğim!`); add(`Mikrofona bas ve ${n} oku.`); add(`${N} sesli oku. ${after}`); add(`Bu ${n} oku.`); }
+  for(let n=1;n<=5;n++) add(`${n} çıkartman var! Bir adadaki bütün oyunları bitir, yeni çıkartma kazan.`);
+  for(let n=0;n<=25;n++) add(`${n} yıldızın var!`);
+  for(const isl of ISLANDS){
+    add(`${isl.name}! Bir oyun seç.`);
+    isl.syllables.forEach(x=>add(x,-30));
+    [...isl.words,...isl.writing].forEach(x=>add(x,-25));
+    isl.sentences.forEach(x=>{ add(x,-25); x.split(" ").forEach(w=>add(clean(w),-20)); });
+    isl.puzzles.forEach(p=>{ add(p.prompt); add(p.explanation.replace(/[“”"]/g,"")); });
+  }
+  return [...L].map(([text,rate])=>({text,rate}));
+}
+window.voiceLines=voiceLines;
+
 /* ====================== ses: efektler (Web Audio) ====================== */
 const Sfx = {
   ctx:null,
@@ -1544,7 +1604,8 @@ async function nextStep(delay=900){
 async function success(msg, extraSay){
   Sfx.good(); Mascot.mood("cheer bounce");
   const p = msg||pick(PRAISE);
-  await tell(p, extraSay? extraSay+" "+p : p);
+  if(extraSay){ const t=$(".bubble .txt"); if(t) t.innerHTML=p; lastSay=p; await Voice.say(extraSay); }
+  await tell(p);
 }
 async function oops(){
   Sfx.soft(); Mascot.mood("think");
@@ -1576,6 +1637,7 @@ const Mic = {
   listening(){ return !!this.cur; },
   stop(){ const c=this.cur; if(!c) return; c.stop(); },
   start(opts){
+    if(this.kind==="server") return ServerMic.start(opts);
     if(this.kind==="claude") return this.startClaude(opts);
     return this.startNative(opts);
   },
@@ -1612,6 +1674,70 @@ const Mic = {
     return c;
   }
 };
+
+/* Jarvis'in Türkçe ses tanıması (Deepgram): kısa kayıt → /kids/stt → metin. Çalışmazsa tarayıcının kendi tanımasına düşer. */
+const KIDS_STT_URL = "https://jarviscore-production-8e72.up.railway.app/kids/stt";
+const ServerMic = {
+  ok:false, stream:null,
+  canRecord(){ return !inFrame && !!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia) && typeof window.MediaRecorder!=="undefined"; },
+  async probe(){
+    if(!this.canRecord()) return;
+    try{
+      const r=await fetch(KIDS_STT_URL,{method:"POST",headers:{"content-type":"audio/webm"},body:new Uint8Array([0])});
+      if(r.ok||r.status===502||r.status===400){ this.ok=true; Mic.kind="server"; Mic.denied=false; }
+    }catch(_){ /* sunucu yok ya da izin yok: tarayıcı tanıması kalır */ }
+  },
+  mime(){ const c=["audio/webm;codecs=opus","audio/webm","audio/mp4","audio/ogg;codecs=opus"]; for(const m of c){ try{ if(MediaRecorder.isTypeSupported(m)) return m; }catch(_){} } return ""; },
+  start(opts){
+    const c={kind:"server",opts,got:false,ended:false,stopped:false}; Mic.cur=c;
+    const finish=(reason)=>{ if(c.ended) return; c.ended=true; if(Mic.cur===c) Mic.cur=null; opts.onEnd(reason); };
+    c.stop=()=>{ c.stopped=true; try{ if(c.rec&&c.rec.state!=="inactive") c.rec.stop(); }catch(_){} };
+    const run=async()=>{
+      try{
+        if(!this.stream||this.stream.getTracks().every(t=>t.readyState==="ended")){
+          this.stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+        }
+      }catch(err){ Mic.denied=true; return finish("not-allowed"); }
+      if(c.stopped) return finish("no-speech");
+      const m=this.mime(); let rec; try{ rec=m?new MediaRecorder(this.stream,{mimeType:m}):new MediaRecorder(this.stream); }catch(_){ return finish("error"); }
+      c.rec=rec; const chunks=[]; rec.ondataavailable=e=>{ if(e.data&&e.data.size) chunks.push(e.data); };
+      // sessizlik dedektörü: konuşma başladıktan sonra kısa bir sessizlikte kaydı bitir
+      const ctx=Sfx.c(); let an=null, src=null, raf=0, spoke=false, quietSince=0, floor=0, n=0;
+      const t0=performance.now(), maxMs=opts.continuous?12000:5500, endQuiet=opts.continuous?1400:900;
+      if(ctx){ try{ src=ctx.createMediaStreamSource(this.stream); an=ctx.createAnalyser(); an.fftSize=1024; src.connect(an); }catch(_){ an=null; } }
+      const buf=new Float32Array(1024);
+      const tick=()=>{
+        if(rec.state==="inactive") return;
+        const now=performance.now();
+        if(an){ an.getFloatTimeDomainData(buf); let sum=0; for(let i=0;i<buf.length;i++) sum+=buf[i]*buf[i]; const rms=Math.sqrt(sum/buf.length);
+          if(now-t0<250){ floor=n?Math.min(floor,rms):rms; n++; if(rms>0.06){ spoke=true; } }
+          else { const th=Math.max(0.018,Math.min(floor,0.02)*3);
+            if(rms>th){ spoke=true; quietSince=0; } else if(spoke){ if(!quietSince) quietSince=now; else if(now-quietSince>endQuiet) return c.stop(); }
+            if(!spoke && now-t0>4500) return c.stop(); }
+        }
+        if(now-t0>maxMs) return c.stop();
+        raf=requestAnimationFrame(tick);
+      };
+      rec.onstop=async()=>{
+        cancelAnimationFrame(raf); try{ src&&src.disconnect(); }catch(_){}
+        const blob=new Blob(chunks,{type:(rec.mimeType||m||"audio/webm").split(";")[0]});
+        if((an&&!spoke)||blob.size<800) return finish("no-speech");
+        try{
+          const r=await fetch(KIDS_STT_URL+"?k="+encodeURIComponent((opts.keyterms||[]).join(",")),{method:"POST",headers:{"content-type":blob.type||"audio/webm"},body:blob});
+          if(!r.ok){ if(r.status!==429){ this.ok=false; Mic.kind=Mic.SR?"native":null; } return finish(r.status===429?"no-speech":"error-soft"); }
+          const j=await r.json(); const text=String(j.text||"").trim();
+          c.got=!!text; if(text) opts.onText([text],true);
+          finish(text?"done":"no-speech");
+        }catch(_){ this.ok=false; Mic.kind=Mic.SR?"native":null; finish("error-soft"); }
+      };
+      try{ rec.start(); }catch(_){ return finish("error"); }
+      raf=requestAnimationFrame(tick);
+    };
+    run();
+    return c;
+  }
+};
+
 /* söyleneni kontrol et (çocuklara karşı hoşgörülü, ama ters hece / yanlış ünlü kabul edilmez) */
 const normT = s => lower(s).replace(/[^a-zçğıöşüâîû\s]/g," ").replace(/\s+/g," ").trim();
 const squash = s => s.replace(/(.)\1+/g,"$1");
@@ -1667,7 +1793,10 @@ function startListening2(){
   let passed=false;
   const h=$("#heard"); if(h) h.textContent="";
   const spans = R.mode==="sent" ? $$("#sn .w") : [];
+  const isl=G.isl;
+  const keyterms = R.mode==="sent" ? step.s.split(" ").map(clean) : (R.mode==="syl" ? isl.syllables : [...isl.words, ...isl.writing]);
   const ctrl = Mic.start({
+    keyterms,
     continuous: R.mode==="sent",
     onText:(alts,isFinal)=>{
       if(G!==g) return;
@@ -1683,6 +1812,7 @@ function startListening2(){
       if(G!==g) return;
       micUI("idle");
       if(passed){ G.onRead&&G.onRead(true); return; }
+      if(reason==="error-soft"){ if(!Mic.kind){ micFail(); return; } tell(`Bir daha <b>mikrofona</b> bas ve söyle!`,"Bir daha mikrofona bas ve söyle!"); return; }
       if(reason==="not-allowed"||reason==="service-not-allowed"||reason==="audio-capture"||reason==="error"){ micFail(); return; }
       const heardSomething = reason==="done";
       if(!heardSomething){
@@ -1964,7 +2094,7 @@ function openParent(){
     </div>
     <h4>Mikrofon (konuşarak okuma)</h4>
     <div class="toggle-row"><button class="pbtn ${S.mic!==false?"on":""}" data-act="tMic">${S.mic!==false?"✓":"✕"} Mikrofonla kontrol et</button></div>
-    <p class="voice-ok" style="background:${Mic.kind&&!Mic.denied?"#e9fbef":"#fff4e0"};color:${Mic.kind&&!Mic.denied?"var(--green2)":"#a86200"}">${Mic.denied?"Mikrofon izni verilmedi. Tarayıcının adres çubuğundaki mikrofon simgesinden izin verip sayfayı yenileyin; o zamana kadar yeşil “Okudum” düğmesi kullanılır.":Mic.kind==="native"?"Konuşma tanıma hazır. Çocuk kırmızı mikrofona basıp okur; Tosbi dinler, doğruysa “Oldu!” der. İlk seferde tarayıcı mikrofon izni ister.":Mic.kind==="claude"?"Claude dikte özelliği hazır. Çocuk kırmızı mikrofona basıp okur; ilk seferde izin istenir.":inFrame?"Bu görünümde (ör. Claude mobil uygulaması) mikrofon kullanılamıyor. Mikrofonla okuma için sayfayı normal bir web adresinden ya da dosyayı bilgisayarda Chrome/Edge ile açın. Şimdilik yeşil “Okudum” düğmesi kullanılır.":"Bu tarayıcıda konuşma tanıma yok (ör. Firefox). Chrome, Edge ya da Safari (iPad/iPhone/Mac) kullanın; o zamana kadar yeşil “Okudum” düğmesi kullanılır."}</p>
+    <p class="voice-ok" style="background:${Mic.kind&&!Mic.denied?"#e9fbef":"#fff4e0"};color:${Mic.kind&&!Mic.denied?"var(--green2)":"#a86200"}">${Mic.denied?"Mikrofon izni verilmedi. Tarayıcının adres çubuğundaki mikrofon simgesinden izin verip sayfayı yenileyin; o zamana kadar yeşil “Okudum” düğmesi kullanılır.":Mic.kind==="server"?"Jarvis'in Türkçe ses tanıması (Deepgram) hazır. Çocuk kırmızı mikrofona basıp okur; Tosbi dinler, doğruysa “Oldu!” der. İlk seferde tarayıcı mikrofon izni ister.":Mic.kind==="native"?"Konuşma tanıma hazır. Çocuk kırmızı mikrofona basıp okur; Tosbi dinler, doğruysa “Oldu!” der. İlk seferde tarayıcı mikrofon izni ister.":Mic.kind==="claude"?"Claude dikte özelliği hazır. Çocuk kırmızı mikrofona basıp okur; ilk seferde izin istenir.":inFrame?"Bu görünümde (ör. Claude mobil uygulaması) mikrofon kullanılamıyor. Mikrofonla okuma için sayfayı normal bir web adresinden ya da dosyayı bilgisayarda Chrome/Edge ile açın. Şimdilik yeşil “Okudum” düğmesi kullanılır.":"Bu tarayıcıda konuşma tanıma yok (ör. Firefox). Chrome, Edge ya da Safari (iPad/iPhone/Mac) kullanın; o zamana kadar yeşil “Okudum” düğmesi kullanılır."}</p>
     <p style="font-size:14px">Kısa hecelerde (an, ne) ses tanıma bazen duyamayabilir. İki denemeden sonra Tosbi doğrusunu okuyup örnek olur; üçüncüde yeşil “Okudum” düğmesi de çıkar, çocuk hiçbir zaman takılı kalmaz. Sessiz bir ortam ve cihaza 30–40 cm mesafe en iyi sonucu verir.</p>
     <p class="voice-ok" style="background:${vs.length?"#e9fbef":"#fff4e0"};color:${vs.length?"var(--green2)":"#a86200"}">${!Voice.ok?"Bu tarayıcı sesli okumayı desteklemiyor. Yönergeleri siz okuyabilirsiniz; her ekranda Tosbi'nin balonunda yazıyor.":vs.length?`Türkçe ses hazır: ${vs[0].name}`:"Bu cihazda Türkçe ses bulunamadı. En iyi sonuç için iPad/iPhone, Mac, Android'de Chrome ya da Windows'ta Edge kullanın."}</p>
     <h4>Öğretmenimizin önerileri</h4>
@@ -2073,7 +2203,7 @@ document.addEventListener("click", e=>{ if(e.target.closest(".bottom-guide .masc
 document.addEventListener("contextmenu",e=>e.preventDefault());
 let rz; window.addEventListener("resize",()=>{ clearTimeout(rz); rz=setTimeout(()=>{ if(route.name==="game"&&G&&G.steps[G.i]?.t==="write"&&!G.busy){ showStep(); } },300); });
 
-Mic.init(); Voice.initClaude();
+Mic.init(); Voice.initClaude(); ServerMic.probe(); Pack.load();
 render();
 </script>
 </body>
